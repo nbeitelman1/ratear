@@ -1,0 +1,31 @@
+# Private working files — never published
+_private/
+
+# Secrets and tokens
+.env
+*.env
+hf_token.txt
+*token*.txt
+credentials*
+
+# Audio and recordings
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.aac
+*.ogg
+*.flac
+*.wma
+*.mov
+
+# Personal pipeline data (incl. the private judge exam set — never publish)
+speaker_references.json
+eta_stats.json
+judge_exam*.json
+
+# Python / notebook noise
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
+.DS_Store
