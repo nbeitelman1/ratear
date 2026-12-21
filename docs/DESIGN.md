@@ -27,10 +27,22 @@ Design adopted December 21, 2026, after three gold hand-checks against the v6 ch
 
 The author's gold-check packets hold ~35 human-graded disagreements (challenger comparison 13, Cohere coverage 10, Nemotron 7 + 3 overlap, word accuracy 12). Before the judge is trusted live, it can run blind over graded stretches — two versions + context, no verdicts shown — scored against the human's rulings and the actual words recorded. That exam set is built from private graded clips and is **not published**: neither the file nor its contents ship in this repo. The gate ships in the v7 notebooks instead (Step 9 documents the exam-file format for building your own). With no exam file supplied, the notebook warns and the judge runs without an exam score; `"exam_required": True` in the config cell restores fail-closed behaviour (flag-only mode until an exam is present and passed).
 
+## The Needs review index (v7.1)
+
+Flags that live only in a sidecar log don't get read. Since v7.1, every Large/Normal transcript opens with a **Needs review** index in the `.txt` header, so the reading copy itself shows which lines are load-bearing:
+
+- **ESCALATED** lines first — disagreements the judge was not allowed to settle: anything touching a negation or a proper name, and every disagreement in flag-only mode. These need a human ear.
+- **Cohere inserts** next — real speech only the second engine heard, inserted after judge review. The words are checked; the speaker attribution may still be the diarizer's best guess (see the weak link below).
+- **Judge-rebuilt** lines last — disagreements where the judge applied a hybrid. Probably right; worth a glance on anything that matters.
+
+Each entry carries its `[start --> end]` timestamp and a snippet of the final text. When nothing was flagged, the header says so in one line. The judge's log remains the full audit trail behind the index — both engines' versions side by side, with the reason for every decision: the index is the summary you see while reading, the log is the evidence. Turbo has no judge and no log, so it carries no index.
+
+Adopted from a suggestion in a launch-day design discussion (Dec 21, 2026): a visible "needs review" marker in the reading copy matters more than a perfect automated verdict.
+
 ## Known weak link
 
 Speaker names for inserted Cohere-only stretches: if the splitter also missed the stretch, the name is a best guess and stays flagged until voice-matched.
 
 ## Status
 
-Design adopted Dec 21, 2026. v7 ships in this repo as three preset notebooks — **Large / Normal / Turbo** (`notebooks/ratear-v7-*.ipynb`, one pipeline, `V7_TIER` preset per file) — alongside the v6 single-pass champion. The blind judge exam gate is folded into the notebooks as Step 9; the author's exam set itself stays private (see above).
+Design adopted Dec 21, 2026. v7 ships in this repo as three preset notebooks — **Large / Normal / Turbo** (`notebooks/ratear-v7-*.ipynb`, one pipeline, `V7_TIER` preset per file) — alongside the v6 single-pass champion. The blind judge exam gate is folded into the notebooks as Step 9; the author's exam set itself stays private (see above). v7.1 (same day) added the Needs review index to the Large/Normal transcript headers.

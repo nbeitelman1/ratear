@@ -45,6 +45,7 @@ The judge is a language model with a short leash:
 - **Negations and proper names are escalated, never blended.** *Didn't* vs *did* is binary — there is no hybrid of those. Disagreements touching a negation or a name are flagged for a human, not silently resolved.
 - **Fluency is not evidence.** A smoother sentence is not a truer one; the judge weighs conversational context, not just grammar.
 - **Every decision is logged.** The output includes a judge's log: each rebuilt stretch, showing what came from which engine.
+- **The reading copy flags its own load-bearing lines.** *(v7.1)* Every Large/Normal transcript opens with a **Needs review** index — escalations first, then Cohere inserts, then judge-rebuilt lines, each with its timestamp and a snippet — so the lines a human should check are visible where the transcript is actually read, not only in the log. Suggested in a launch-day design discussion and adopted the same day.
 
 ## How we know it works: gold hand-checks
 
@@ -99,7 +100,7 @@ First run downloads the models (v6/Turbo: a few GB; Large/Normal: Whisper + Cohe
 
 ## Outputs
 
-- **`.txt`** — the transcript: one line per segment, exact `[hh:mm:ss.mmm --> hh:mm:ss.mmm]` timestamps, speaker names where voice-matched, `[low confidence]`, overlap, and music markers inline.
+- **`.txt`** — the transcript: one line per segment, exact `[hh:mm:ss.mmm --> hh:mm:ss.mmm]` timestamps, speaker names where voice-matched, `[low confidence]`, overlap, and music markers inline. Large/Normal transcripts open with the **Needs review** index (escalations, Cohere inserts, judge-rebuilt lines) before the first line of speech.
 - **`.json`** — the full machine-readable result, including per-word timestamps, confidence values, and overlap regions.
 - **`.srt`** — subtitles.
 - **Judge's log** (v7) — every stretch the judge rebuilt, and what came from which engine.
@@ -118,6 +119,7 @@ notebooks/    ratear-v7-large.ipynb · ratear-v7-normal.ipynb · ratear-v7-turbo
               ratear-v6.ipynb (single-pass champion)
 docs/         DESIGN.md — the two-pass + literacy-judge design document
 assets/       project icon and images
+CHANGELOG.md  release history
 ```
 
 ## Roadmap
