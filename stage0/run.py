@@ -39,13 +39,14 @@ def program(tier):
     c[10] = c[10].split('from google.colab import drive')[0]
     c[14] = once(c[14], 'DiarizationPipeline(token=', 'DiarizationPipeline(model_name=community, token=')
     c[14] = once(c[14], 'speechbrain.inference.speaker import', 'speechbrain.inference.classifiers import')
+    c[14] = once(c[14], 'REF_PATH = os.path.join', 'REF_PATH = selected_refs or os.path.join')
     c[18] = once(c[18], 'return whisperx.load_audio(fpath)', 'return decode(fpath)')
     c[18] = once(c[18], '"/content/_cohere_in.wav"', 'scratch_wav')
     c[18] = once(c[18], 'proc.decode(outputs.sequences)', 'proc.decode(outputs.sequences, skip_special_tokens=True)')
     c[18] = once(c[18], '            continue\n        for w in words:', '            raise\n        for w in words:')
     # Stage 0 never searches personal Drive recursively. Only a selected exam is visible.
     c[22] = once(c[22], '_glob.glob("/content/drive/MyDrive/**/" + PERSONAL_CONFIG["exam_file_name"], recursive=True)', 'exam_hits')
-    c[25] = once(c[25], '"/content/_v7_links"', 'link_dir')
+    c[25] = once(c[25], '"/content/_v7_links"', 'scratch_links')
     for i in (18, 20):
         c[i] = c[i].replace('_t.bfloat16', 'inference_dtype')
     return {i: compile(c[i], f'{tier}:cell-{i}', 'exec') for i in (2,10,14,16,18,20,22,24,25)}
@@ -54,15 +55,16 @@ def program(tier):
 def decode(path):
     """Equivalent to whisperx.audio.load_audio in the other interpreter."""
     import numpy as np
-    data = sp.check_output(['ffmpeg','-nostdin','-threads','0','-i',path,'-f','s16le',
+    data = sp.check_output(['ffmpeg','-v','error','-nostdin','-threads','0','-i',path,'-f','s16le',
                             '-ac','1','-acodec','pcm_s16le','-ar','16000','-'])
     return np.frombuffer(data, np.int16).astype(np.float32) / 32768.0
 
 
 def environment(python):
     env = os.environ.copy()
+    env.setdefault('RATEAR_BASE_LD',env.get('LD_LIBRARY_PATH',''))
     libs = sorted(Path(python).parents[1].glob('lib/python*/site-packages/nvidia/*/lib'))
-    env['LD_LIBRARY_PATH'] = os.pathsep.join([str(d) for d in libs] + [os.environ.get('RATEAR_BASE_LD', '')]).rstrip(':')
+    env['LD_LIBRARY_PATH'] = os.pathsep.join([str(d) for d in libs] + [env['RATEAR_BASE_LD']]).rstrip(':')
     env.update(PYANNOTE_METRICS_ENABLED='0', HF_HUB_DISABLE_TELEMETRY='1', TOKENIZERS_PARALLELISM='false')
     return env
 
@@ -100,12 +102,15 @@ def worker(tier, fd):
                 raise ValueError('Invalid worker operation')
             result = ns[method](*args, **kwargs)
             if method == 'third_engine_for_items':
+                expected = sum(x['kind'] in ('disagreement','insert') for x in args[1])
+                if result != expected:
+                    raise RuntimeError('Third engine did not process all requested windows')
                 result = [result, args[1]]
             sock.sendall(json.dumps([result, ns['_judge']['name']], allow_nan=False).encode() + b'\n')
 
 
 class Engines:
-    """An inherited local socket, not a web service. Only one model family at a time."""
+    """An inherited local socket, not a web service. One challenger family at a time."""
     def __init__(self, python, tier):
         self.python, self.tier = python, tier
         self.proc = self.active = self.judge = None
@@ -122,18 +127,18 @@ class Engines:
             self.proc = self.active = None
 
     def call(self, method, *args, **kwargs):
-        if method != self.active:
-            self.close()
-            self.sock, child = socket.socketpair()
-            with child:
-                self.proc = sp.Popen([self.python, '-I', '-u', __file__, 'worker', self.tier, str(child.fileno())],
-                                     env=environment(self.python), pass_fds=(child.fileno(),))
-            self.reader = self.sock.makefile('rb')
-            self.active = method
         try:
+            if method != self.active:
+                self.close()
+                self.sock, child = socket.socketpair()
+                with child:
+                    self.proc = sp.Popen([self.python, '-I', '-u', __file__, 'worker', self.tier, str(child.fileno())],
+                                         env=environment(self.python), pass_fds=(child.fileno(),))
+                self.reader = self.sock.makefile('rb')
+                self.active = method
             self.sock.sendall(json.dumps([method,args,kwargs], allow_nan=False).encode() + b'\n')
             result, judge = json.loads(self.reader.readline())
-        except (OSError, ValueError) as exc:
+        except (OSError, TypeError, ValueError) as exc:
             self.close()
             raise SystemExit('Inference worker failed: ' + method) from exc
         if method == '_judge_generate':
@@ -171,11 +176,11 @@ def transcribe(python, tier, source, output, refs=None, exam=None):
                    {'.mp3','.m4a','.wav','.mp4','.aac','.ogg','.flac','.wma','.mov'})
     if not files or len({Path(p).stem.casefold() for p in files}) != len(files):
         raise ValueError('Need audio files with distinct stems')
+    if exam and (tier != 'large' or not exam.is_file()):
+        raise ValueError('Select an existing exam only with Large')
     output.mkdir(parents=True, exist_ok=False)
-    if refs:
-        shutil.copyfile(refs, output / 'speaker_references.json')
     ns.update(IN_DIR=str(source), OUT_DIR=str(output), files=files, ENABLE_SONG_ID=False,
-              community=json.loads((HERE / 'community.json').read_text()),
+              community=json.loads((HERE / 'community.json').read_text()), selected_refs=refs,
               exam_hits=[str(exam)] if exam else [])
     engines = Engines(python, tier)
     for key in CALLS:
@@ -184,7 +189,7 @@ def transcribe(python, tier, source, output, refs=None, exam=None):
         ns[key] = engines.close
     try:
         with tempfile.TemporaryDirectory() as links:
-            ns['link_dir'] = links
+            ns['scratch_links'] = links
             execute(code, ns, 14, 16)
             if refs and (not ns['speaker_refs'] or ns['embedder'] is None):
                 raise RuntimeError('Requested ECAPA matching unavailable')
@@ -195,6 +200,8 @@ def transcribe(python, tier, source, output, refs=None, exam=None):
                 gc.collect()
                 ns['torch'].cuda.empty_cache()
             execute(code, ns, 22)
+            if exam and not (output / 'judge_exam_results.json').is_file():
+                raise RuntimeError('Requested exam unavailable')
             engines.close()
             execute(code, ns, 25)
             validate(output, files, tier)
