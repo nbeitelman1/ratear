@@ -36,6 +36,8 @@ v7 ships as one pipeline with three gears. Pick per job: accuracy, balance, or s
 
 All three v7 tiers ship in this repo as preset notebooks (`notebooks/ratear-v7-large.ipynb`, `ratear-v7-normal.ipynb`, `ratear-v7-turbo.ipynb` — one pipeline, `V7_TIER` preset per file). **v6** (`notebooks/ratear-v6.ipynb`) is the single-pass champion stack v7 builds on, and still the right choice for a single-pass run.
 
+**New in v7.2** (from launch-week community feedback): on **Large**, a third engine — a CTC wav2vec2 model, a deliberately different architecture — re-hears *only* the windows where the two passes disagree and gives the judge a tie-breaking third signal there. On **all tiers**, a **silent-drop tripwire** cross-checks the diarizer against the finished transcript (speech with no words in it gets flagged in the transcript), every run writes a **run-stats** block and sidecar (each engine alone vs combined), and an optional **blind packet builder** emits listen-first grading packets for unbiased engine comparisons.
+
 ## The literacy judge's rules
 
 The judge is a language model with a short leash:
@@ -46,6 +48,8 @@ The judge is a language model with a short leash:
 - **Fluency is not evidence.** A smoother sentence is not a truer one; the judge weighs conversational context, not just grammar.
 - **Every decision is logged.** The output includes a judge's log: each rebuilt stretch, showing what came from which engine.
 - **The reading copy flags its own load-bearing lines.** *(v7.1)* Every Large/Normal transcript opens with a **Needs review** index — escalations first, then Cohere inserts, then judge-rebuilt lines, each with its timestamp and a snippet — so the lines a human should check are visible where the transcript is actually read, not only in the log. Suggested in a launch-day design discussion and adopted the same day.
+- **A third signal where it matters.** *(v7.2, Large)* Two engines can't vote. A CTC third engine re-hears only the disagreement windows; its words join the recombine stock only inside those windows, and the negation rule still binds.
+- **Silent drops are checked, not hoped away.** *(v7.2, all tiers)* Any diarizer speech segment of 2 s or longer with no transcript words in it lands in the Needs review index as a possible silent drop.
 
 ## How we know it works: gold hand-checks
 
@@ -59,6 +63,8 @@ Results that shaped v7 (anonymized; clips and graders are private):
 - **The negation finding:** the champion flipped a negation twice on the same stretch of tape across two separate checks — the reason negations are escalated to a human in the judge's rules.
 
 Before the v7 judge is trusted on live audio, it can sit a **blind exam**: it runs over already-graded disagreement clips with no verdicts shown, and its hybrids are scored against what the human said was actually said. The author's exam set is built from private graded clips and is **not published** — neither the file nor its contents ship in this repo. The gate ships instead: supply your own exam file (format documented in Step 9 of the v7 notebooks) and a judge that can't pass it drops the run to flag-only mode. With no exam file, the notebook warns clearly and the judge runs without an exam score, so a first run never hard-fails; set `"exam_required": True` in the config cell to fail closed.
+
+The exam's job is narrow: it validates **the judge**, not the engines. For engine comparisons, v7.2's **blind packet builder** (`MAKE_BLIND_PACKET` in Step 4) samples segments from the audio side — random plus overlap-weighted — and emits a packet with all engine outputs withheld, plus a separate grading key: listen first, write what you hear, then score. And every run now reports the alone-vs-combined numbers itself, in the transcript header and a `<name>_stats.json` sidecar.
 
 ## Architecture
 
@@ -100,10 +106,12 @@ First run downloads the models (v6/Turbo: a few GB; Large/Normal: Whisper + Cohe
 
 ## Outputs
 
-- **`.txt`** — the transcript: one line per segment, exact `[hh:mm:ss.mmm --> hh:mm:ss.mmm]` timestamps, speaker names where voice-matched, `[low confidence]`, overlap, and music markers inline. Large/Normal transcripts open with the **Needs review** index (escalations, Cohere inserts, judge-rebuilt lines) before the first line of speech.
+- **`.txt`** — the transcript: one line per segment, exact `[hh:mm:ss.mmm --> hh:mm:ss.mmm]` timestamps, speaker names where voice-matched, `[low confidence]`, overlap, and music markers inline. Large/Normal transcripts open with the **Needs review** index (escalations, possible silent drops, Cohere inserts, judge-rebuilt lines) and a **run-stats** block before the first line of speech; Turbo carries the stats block and any silent-drop flags.
 - **`.json`** — the full machine-readable result, including per-word timestamps, confidence values, and overlap regions.
 - **`.srt`** — subtitles.
-- **Judge's log** (v7) — every stretch the judge rebuilt, and what came from which engine.
+- **Judge's log** (v7) — every stretch the judge rebuilt, and what came from which engine (including the third engine's hearing, where it ran).
+- **`<name>_stats.json`** (v7.2) — the run report: per-engine vs combined counts, judge rebuilds, escalations, third-engine windows, silent-drop tripwires.
+- **Blind packet + key** (v7.2, optional) — `<name>_blind-packet.md` (listen-first grading packet, engine outputs withheld) and `<name>_blind-packet-key.json` (the answers, kept separate until the packet is filled in).
 
 ## Requirements
 
