@@ -1,4 +1,6 @@
 """Run in a disposable child: use a real pinned client with synthetic wire data."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import runpy
@@ -73,6 +75,10 @@ def check(root):
     p = Path(hub.hf_hub_download(**args))
     assert cache in p.parents and p.read_bytes() == b'abc'
     assert log[-4:] == [('HEAD',None)]*2 + [('GET','bytes=1-' if old else None)]*2
+    # Metadata can be rate-limited even after all file bytes arrived.
+    codes.extend([429,200])
+    refs = api.list_repo_refs('org/demo', repo_type='model' if old else 'kernel')
+    assert refs.branches == [] and not codes and now[0] == 88
     # A second normal resolution may check metadata, but not refetch the blob.
     codes.append(200)
     before = len(log)
@@ -88,9 +94,11 @@ def check(root):
     else:
         raise AssertionError('exhaustion was swallowed')
     undo()
-    print('PASS', hub.__version__, len(log), 'synthetic requests')
+    return hub.__version__, len(log)
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+        version, count = check(Path(tmp))
+        assert 'HTTP 429 after 8 attempts' in out.getvalue()
+    print('PASS', version, count, 'synthetic requests including simulated exhaustion')
