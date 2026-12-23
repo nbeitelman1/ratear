@@ -247,6 +247,11 @@ def install(uv, workspace):
 
 if __name__ == '__main__':
     cmd, *args = sys.argv[1:]
+    if cmd in ('run', 'worker'):
+        # Isolated Python (-I) does not put this directory on sys.path.
+        import runpy
+        role = 'champion' if cmd == 'run' else 'challenger'
+        runpy.run_path(str(HERE / 'hub_load.py'))['install'](role)
     if cmd == 'worker':
         worker(args[0], int(args[1]))
     elif cmd == 'probe':
