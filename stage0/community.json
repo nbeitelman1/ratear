@@ -1,0 +1,15 @@
+{
+  "pipeline": {
+    "name": "pyannote.audio.pipelines.SpeakerDiarization",
+    "params": {
+      "segmentation": {"checkpoint": "pyannote/speaker-diarization-community-1", "subfolder": "segmentation"},
+      "embedding": {"checkpoint": "pyannote/speaker-diarization-community-1", "subfolder": "embedding"},
+      "plda": {"checkpoint": "pyannote/speaker-diarization-community-1", "subfolder": "plda"},
+      "clustering": "VBxClustering"
+    }
+  },
+  "params": {
+    "segmentation": {"min_duration_off": 0.0},
+    "clustering": {"threshold": 0.6, "Fa": 0.07, "Fb": 0.8}
+  }
+}
