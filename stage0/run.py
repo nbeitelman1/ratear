@@ -13,18 +13,33 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+
+
+def _sibling(name):
+    """Load a stdlib-only stage0 sibling module by path (works under -I)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + '.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 PINS = {'large': '9c6f365544500ea46915b2f1f5da604bacd75846',
         'normal': 'c5ecb0cea901b1effee74f74f4c2ce7c283880f6',
         'turbo': '607c1ce0a1eb9720d580cb672ee02e78db04edc0'}
 CALLS = ('cohere_transcribe', 'nemotron_diarize', 'third_engine_for_items', '_judge_generate')
 
 
+_CELLS_CACHE = {}
+
+
 def cells(tier, root=HERE.parent):
-    raw = (root / 'notebooks' / f'ratear-v7-{tier}.ipynb').read_bytes()
-    blob = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
-    if blob != PINS[tier]:
-        raise ValueError('Expected unmodified v7.2 ' + tier)
-    return [''.join(c['source']) for c in json.loads(raw)['cells']]
+    key = (tier, str(root))
+    if key not in _CELLS_CACHE:
+        raw = (root / 'notebooks' / f'ratear-v7-{tier}.ipynb').read_bytes()
+        blob = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+        if blob != PINS[tier]:
+            raise ValueError('Expected unmodified v7.2 ' + tier)
+        _CELLS_CACHE[key] = [''.join(c['source']) for c in json.loads(raw)['cells']]
+    return list(_CELLS_CACHE[key])
 
 
 def once(text, old, new):
@@ -168,6 +183,32 @@ def validate(folder, files, tier):
             raise RuntimeError('Missing word times')
 
 
+def annotate_integrity(output):
+    """v8 7.3, additive: if a judge packet JSON sits in the output folder,
+    write its integrity-annotated twin (<name>.integrity.json) beside it —
+    meaning-flip risk, ghost-speech suspects and token junk per item.
+    Existing outputs are never modified."""
+    mod = _sibling('integrity')
+    kinds = ('disagreement', 'insert', 'champion_only')
+    for path in sorted(output.glob('*.json')):
+        if path.name == '_stage0_checkpoint.json' or path.stem.endswith('.integrity'):
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        items = data.get('items') if isinstance(data, dict) else data
+        if not isinstance(items, list) or not items:
+            continue
+        if not all(isinstance(x, dict) and x.get('kind') in kinds for x in items[:5]):
+            continue
+        annotated, summary = mod.annotate_packet(items)
+        target = output / (path.stem + '.integrity.json')
+        target.write_text(json.dumps({'source': path.name, 'summary': summary,
+                                      'items': annotated}, ensure_ascii=False, indent=1))
+        print('Integrity flags written:', target.name, summary)
+
+
 def transcribe(python, tier, source, output, refs=None, exam=None):
     from functools import partial
     code = program(tier)
@@ -178,7 +219,25 @@ def transcribe(python, tier, source, output, refs=None, exam=None):
         raise ValueError('Need audio files with distinct stems')
     if exam and (tier != 'large' or not exam.is_file()):
         raise ValueError('Select an existing exam only with Large')
-    output.mkdir(parents=True, exist_ok=False)
+    # v8 7.4 checkpoint/resume: a restart against the same output folder and
+    # identical inputs resumes instead of failing on exist_ok=False. A
+    # checkpoint recorded for different inputs aborts the run untouched.
+    ckpt = _sibling('checkpoint')
+    store = ckpt.CheckpointStore(output)
+    fp = ckpt.input_fingerprint(source, tier, {'refs': str(refs) if refs else None,
+                                               'exam': str(exam) if exam else None})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        if store.begin(fp, tier) == 'mismatch':
+            raise ValueError('Output folder holds a checkpoint for different inputs; '
+                             'refusing to resume: ' + str(output))
+        if store.is_complete():
+            validate(output, files, tier)
+            print('Checkpoint: outputs already complete for these inputs; nothing to redo')
+            return
+        print('Checkpoint: resuming an interrupted run in', output)
+    else:
+        store.begin(fp, tier)
     ns.update(IN_DIR=str(source), OUT_DIR=str(output), files=files, ENABLE_SONG_ID=False,
               community=json.loads((HERE / 'community.json').read_text()), selected_refs=refs,
               exam_hits=[str(exam)] if exam else [])
@@ -187,27 +246,36 @@ def transcribe(python, tier, source, output, refs=None, exam=None):
         ns[key] = partial(engines.call, key)
     for key in ('free_cohere','free_nemotron','free_third_engine','free_judge'):
         ns[key] = engines.close
+
+    import time as _time
+
+    def staged(name, *indices):
+        t0 = _time.monotonic()
+        execute(code, ns, *indices)
+        store.mark_stage(name, {'seconds': round(_time.monotonic() - t0, 2)})
     try:
         with tempfile.TemporaryDirectory() as links:
             ns['scratch_links'] = links
-            execute(code, ns, 14, 16)
+            staged('setup', 14, 16)
             if refs and (not ns['speaker_refs'] or ns['embedder'] is None):
                 raise RuntimeError('Requested ECAPA matching unavailable')
-            execute(code, ns, 24)
+            staged('champion_pass', 24)
             if tier != 'turbo':
                 for key in ('model','diarize_model','embedder'):
                     ns.pop(key, None)
                 gc.collect()
                 ns['torch'].cuda.empty_cache()
-            execute(code, ns, 22)
+            staged('judge_exam', 22)
             if exam and not (output / 'judge_exam_results.json').is_file():
                 raise RuntimeError('Requested exam unavailable')
             engines.close()
-            execute(code, ns, 25)
+            staged('pass2_judge_write', 25)
             validate(output, files, tier)
             print('Outputs checked:', len(files), 'actual judge:', engines.judge or 'not invoked')
             if engines.judge and engines.judge != ns['JUDGE_MODEL']:
                 raise RuntimeError('Unplanned fallback; do not accept this run')
+            annotate_integrity(output)
+            store.finish()
     finally:
         engines.close()
 
